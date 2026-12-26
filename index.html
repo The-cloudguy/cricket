@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#a8132a">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Cricket">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icon-180.png">
+<title>Cricket auction and scoring</title>
+<link rel="icon" href="./icon.svg">
+<link rel="preload" href="./archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<div class="app">
+  <p id="offline" class="offline" role="status" hidden>Not connected to the laptop. Trying again…</p>
+  <main id="screen"></main>
+  <div id="toast" class="toast" role="alert" hidden></div>
+  <form id="bar" class="bar" hidden>
+    <label class="sr" for="said">Type what you want to do</label>
+    <input id="said" autocomplete="off" enterkeyhint="send" maxlength="1000" placeholder="Type here">
+    <button class="mic" type="submit" id="send" aria-label="Send"></button>
+  </form>
+</div>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
