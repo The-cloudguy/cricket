@@ -112,6 +112,38 @@ const ask = (a, text) => { if (!a.confirm) throw new RuleError(text, { confirm: 
 
 const SETTING_NAMES = { teams: 'Teams', totalPlayers: 'Total players', overs: 'Overs per side', maxOvers: 'Most overs per bowler', extraPct: 'Extra bidding money', step: 'Bid step' };
 
+// Starting something new never throws away what was played: it is put aside under Past tournaments.
+const hasBall = (m) => m.events.some((e) => e.type === 'ball');
+function played(s, onlyCup) {
+  const inCup = new Set(s.tournament?.fixtures.map((f) => f.id));
+  const ofCup = (m) => inCup.has(mainMatch(s, m).fixtureId);
+  const cup = s.matches.filter(ofCup);
+  const other = s.matches.filter((m) => !ofCup(m));
+  return { cup, other, keepCup: !!s.tournament && (cup.some(hasBall) || s.tournament.fixtures.some((f) => f.noResult)), keepOther: !onlyCup && other.some(hasBall) };
+}
+function asideText(s, onlyCup) {
+  const { keepCup, keepOther } = played(s, onlyCup);
+  if (!keepCup && !keepOther) return '';
+  const what = keepCup ? `The ${s.tournament.teams.length === 2 ? 'series' : 'tournament'} with its matches` : 'What you have played';
+  const open = keepCup && !T.buildTournament(s).champion;
+  return `${what} moves to Past tournaments${open ? ', where you can continue it later' : ''}. `;
+}
+function putAside(s, { now, kept }, onlyCup) {
+  const { cup, other, keepCup, keepOther } = played(s, onlyCup);
+  const keep = (tournament, matches) => {
+    const used = new Set([...s.teams.flatMap((t) => [t.captainId, ...squadOf(t)]), ...Object.keys(s.auction?.setup.players ?? {}), ...matches.flatMap((m) => m.setup.teams.flatMap((t) => t.players.map((p) => p.id)))]);
+    const since = Date.parse(matches[0]?.startedAt ?? tournament.drawnAt).toString(36);
+    kept.push({ id: `${tournament?.id ?? matches[0].id}-${since}`, savedAt: now.toISOString(), state: structuredClone({ ...s, players: s.players.filter((p) => used.has(p.id)), tournament, matches, matchId: null, phase: s.auction ? 'auction' : 'teams' }) });
+  };
+  if (keepOther) keep(null, other);
+  if (keepCup) keep(s.tournament, cup);
+  Object.assign(s, { matches: onlyCup ? other : [], tournament: null });
+  if (!s.matches.some((m) => m.id === s.matchId)) {
+    s.matchId = null;
+    if (s.phase === 'match') s.phase = hub(s);
+  }
+}
+
 const actions = {
   settings(s, a) {
     const patch = a.patch ?? {};
@@ -300,14 +332,16 @@ const actions = {
     if (s.matches.length) throw new RuleError('A match has been played with these teams, so the sales are final.');
     s.auction = A.undoSale(s.auction);
   },
-  restartAuction(s, a) {
+  restartAuction(s, a, ctx) {
     if (!s.auction) throw new RuleError('The auction has not started.');
-    ask(a, s.matches.length ? 'This clears every sale and every match played with these teams. Players, ratings and saved Excel files stay.' : 'This clears every sale. Players and ratings stay.');
+    ask(a, `This clears every sale. ${asideText(s)}Players, ratings and saved Excel files stay.`);
+    putAside(s, ctx);
     Object.assign(s, { auction: null, matches: [], matchId: null, tournament: null, phase: 'ready' });
   },
   /** Back to the start page, with the same teams or with new ones. The list of players always stays. */
-  newGame(s, a) {
-    ask(a, a.keepTeams ? 'This clears the auction and matches. Your players, teams, settings and saved Excel files stay.' : 'This clears the teams, sales and matches. Your players and saved Excel files stay.');
+  newGame(s, a, ctx) {
+    ask(a, `${a.keepTeams ? 'This starts again with the same teams.' : `This clears the teams${s.auction ? ' and the auction' : ''}.`} ${asideText(s)}Your players and saved Excel files stay.`);
+    putAside(s, ctx);
     const fresh = newState();
     Object.assign(fresh, { players: s.players, nextId: s.nextId });
     if (a.keepTeams) {
@@ -358,16 +392,51 @@ const actions = {
     if (!m.setup.teams.some((t) => t.players.some((p) => p.id === a.playerId))) throw new RuleError('Choose someone who was in this match.');
     m.award = a.playerId;
   },
-  draw(s, a, { random, now }) {
+  draw(s, a, ctx) {
+    const { random, now } = ctx;
     const ready = readyTeams(s);
     if (s.phase === 'match') throw new RuleError('Go back to the teams first.');
-    if (s.tournament && T.buildTournament(s).started) ask(a, 'This makes a new draw with an empty table. Matches already played and saved Excel files stay, but they no longer count.');
+    if (s.tournament && T.buildTournament(s).started) {
+      ask(a, `This makes a new draw with an empty table. ${asideText(s, true)}Saved Excel files stay.`);
+      putAside(s, ctx, true);
+    }
     s.tournament = T.createTournament({ id: `c${s.nextId++}`, teams: ready, legs: a.legs, playoffs: a.playoffs, random, now });
   },
-  removeDraw(s, a) {
+  removeDraw(s, a, ctx) {
     if (!s.tournament) throw new RuleError('There is no tournament.');
-    if (T.buildTournament(s).started) ask(a, 'This removes the draw, the table and the caps. Matches already played and saved Excel files stay.');
+    if (T.buildTournament(s).started) {
+      ask(a, `This removes the draw. ${asideText(s, true)}Saved Excel files stay.`);
+      putAside(s, ctx, true);
+    }
     s.tournament = null;
+  },
+  /** Go on with a tournament that was put aside. What is on now is put aside in its place. */
+  bringBack(s, a, ctx) {
+    const kept = ctx.past?.get(a.id);
+    if (!kept) throw new RuleError('That tournament is not in the list any more.');
+    const old = structuredClone(kept.state);
+    if (old.tournament ? T.buildTournament(old).champion : !old.matches.some((m) => !m.superOf && !matchResult(old, m))) throw new RuleError('That one is finished, so there is nothing left to play.');
+    if (s.auction || s.matches.length || s.tournament) ask(a, `This opens the one you chose. ${asideText(s) || (s.auction ? 'The auction you have now is cleared. ' : 'The draw you have now is cleared. ')}Your players stay.`);
+    putAside(s, ctx);
+    // Today's list of players stays as it is. Anyone deleted since then comes back.
+    const players = [...s.players];
+    for (const p of old.players) {
+      if (players.some((x) => x.id === p.id)) continue;
+      let n = 1;
+      const next = () => (n === 1 ? p.name : `${p.name.slice(0, 20)} ${n}`);
+      while (players.some((x) => same(x.name, next()))) n += 1;
+      players.push({ ...p, name: next() });
+    }
+    if (players.length > LIMITS.totalPlayers[1]) throw new RuleError(`Your list would have more than ${LIMITS.totalPlayers[1]} players. Delete a few first.`);
+    const nextId = Math.max(s.nextId, old.nextId);
+    for (const k of Object.keys(s)) delete s[k];
+    Object.assign(s, old, { players, nextId, matchId: null, phase: old.auction ? 'auction' : 'teams' });
+    ctx.dropped.push(a.id);
+  },
+  deletePast(s, a, ctx) {
+    if (!ctx.past?.get(a.id)) throw new RuleError('That tournament is not in the list any more.');
+    ask(a, "This deletes it with all its scorecards, and takes it out of the career numbers. It can't be undone. Saved Excel files stay.");
+    ctx.dropped.push(a.id);
   },
   /** No play possible, or a tie that stands: a point each, or the higher team goes through in the playoffs.
    * A knockout has no table, so there the organiser says who goes `through`. */
@@ -478,13 +547,16 @@ export function repairNames(s) {
   return s;
 }
 
-/** Apply actions in order. All of them succeed or the state is left as it was. */
-export function applyActions(state, list, { random = Math.random, now = new Date() } = {}) {
+/**
+ * Apply actions in order. All of them succeed or the state is left as it was. `past` finds the
+ * tournaments that were put aside; new ones are added to `kept`, and `dropped` lists the ones to remove.
+ */
+export function applyActions(state, list, { random = Math.random, now = new Date(), past = null, kept = [], dropped = [] } = {}) {
   if (!Array.isArray(list) || !list.length || list.length > 60) throw new RuleError('Nothing to do.');
   const next = structuredClone(state);
   for (const a of list) {
     if (!a || !Object.hasOwn(actions, a.type)) throw new RuleError('The app does not know that action.');
-    actions[a.type](next, a, { random, now });
+    actions[a.type](next, a, { random, now, past, kept, dropped });
   }
   return next;
 }

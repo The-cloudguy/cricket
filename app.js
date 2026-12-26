@@ -13,7 +13,7 @@ const toDraft = (p) => {
   return d;
 };
 // Changes made in the list of players leave that page open.
-const STAY = ['avatar', 'savePlayer', 'removePlayer', 'clearPlayers'];
+const STAY = ['avatar', 'savePlayer', 'removePlayer', 'clearPlayers', 'deletePast'];
 const newWicket = () => ({ how: '', out: '', end: '', runs: 0, kind: 'bat', fielder: '' });
 
 let live = null; // {rev, view} from the laptop
@@ -191,6 +191,7 @@ const act = (actions, after, rev = live.rev) => run(async () => {
     return render();
   }
   toast('');
+  if (actions[0].type === 'deletePast') { ui.past = await call('/api/past'); closeOverlay(); }
   Object.assign(ui, { extra: null, wicket: null, bidFor: null, ownBid: '' });
   if (!actions.every((a) => STAY.includes(a.type))) {
     Object.assign(ui, { overlay: null, under: [] });
@@ -206,6 +207,7 @@ function show(next, always = false) {
   if (live && !always && next.rev <= live.rev) return;
   live = next;
   ui.excel = next.excel;
+  ui.pastCount = next.past;
   moved();
   render();
 }
@@ -238,6 +240,10 @@ const handlers = {
     if (path === 'wicket.how') Object.assign(ui.wicket, { kind: 'bat', fielder: '' });
   },
   avatarOf(id) { ui.avatarId = id; openOverlay('avatar'); },
+  openHistory() { run(async () => { ui.past = await call('/api/past'); Object.assign(ui, { pastTab: null, careerOpen: null }); openOverlay('past'); render(); }); },
+  openPast(id) { run(async () => { ui.pastOne = await call(`/api/past-one?id=${encodeURIComponent(id)}`); Object.assign(ui, { tab: null, openList: null }); openOverlay('pastOne'); render(); }); },
+  pastMatch(id) { run(async () => { ui.pastMatch = (await call(`/api/past-one?id=${encodeURIComponent(ui.pastOne.id)}&match=${encodeURIComponent(id)}`)).view; openOverlay('pastMatch'); render(); }); },
+  careerOpen(name) { ui.careerOpen = ui.careerOpen === name ? null : name; },
   openList(key) { ui.openList = ui.openList === key ? null : key; },
   opener(id) {
     if (ui.striker === id) { ui.striker = ui.nonStriker; ui.nonStriker = null; }
@@ -307,12 +313,12 @@ const backToList = () => setTimeout(() => window.scrollTo(0, ui.listAt ?? 0));
 const readFile = (input) => run(async () => {
   const [file] = input.files;
   if (!file) return;
-  if (file.size > 5_000_000) throw new Error('That file is too big to be a backup.');
+  if (file.size > 20_000_000) throw new Error('That file is too big to be a backup.');
   const text = await file.text();
   let data = null;
   try { data = JSON.parse(text); } catch { /* checked below */ }
   if (data?.app !== 'cricket' || !Array.isArray(data.state?.players) || !Array.isArray(data.state?.matches)) throw new Error('That is not a backup file from this app.');
-  ui.restore = { text, savedAt: data.savedAt, players: data.state.players.length, matches: data.state.matches.filter((m) => !m.superOf).length };
+  ui.restore = { text, savedAt: data.savedAt, players: data.state.players.length, matches: data.state.matches.filter((m) => !m.superOf).length, past: Array.isArray(data.past) ? data.past.length : 0 };
   render();
 });
 function resetDraft() { ui.draft = newPlayer(); ui.said = ''; ui.editPrice = false; }

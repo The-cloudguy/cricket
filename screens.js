@@ -93,6 +93,7 @@ export function landing(v, ui, me) {
     ${now ? `<h2 class="gap">${begun ? 'Start something new' : 'Or choose again'}</h2>` : ''}
     ${pick('direct', 'Match without auction', 'Put players in teams and start scoring. One match, a series or a tournament.', figureOf('Match', 'batter', 3, '#1d4ed8', '#fff'))}
     ${pick('auction', 'Auction first', 'Captains bid for the players in your list. You can play matches with the teams afterwards.', figureOf('Auction', 'bowler', 0, '#ffb81c', '#1a1712'))}` : ''}
+    <button type="button" class="start keepsake" ${act('openHistory')}><span><span class="wide">Past tournaments</span><span>${ui.pastCount ? `${ui.pastCount} kept. ` : ''}Every result and scorecard, and career runs and wickets for each player.</span></span>${CUP}</button>
     <nav class="links foot">${mainLinks(me)}</nav></div>`;
 }
 
@@ -278,7 +279,7 @@ function drawForm(v, ui) {
     <button class="btn main" ${send({ type: 'draw', legs, playoffs: end })}>Make the draw</button>`;
 }
 
-const matchRow = (m, can) => `<div class="row line"><span><b>${m.teams.map(esc).join(' v ')}</b><br><span class="quiet">${esc(m.result ?? 'Not finished')}</span></span>${can ? link(m.result ? 'Scorecard' : 'Continue', send({ type: 'openMatch', matchId: m.id })) : ''}</div>`;
+const matchRow = (m, me) => `<div class="row line"><span><b>${m.teams.map(esc).join(' v ')}</b><br><span class="quiet">${esc(m.result ?? 'Not finished')}</span></span>${me.past ? link('Scorecard', act('pastMatch', m.id)) : me.organiser ? link(m.result ? 'Scorecard' : 'Continue', send({ type: 'openMatch', matchId: m.id })) : ''}</div>`;
 
 export function teams(v, ui, me) {
   if (v.tournament) return tournament(v, ui, me);
@@ -294,7 +295,7 @@ export function teams(v, ui, me) {
   const cup = two ? 'Series' : 'Tournament';
   const play = ui.play ?? 'match';
   return head('Teams are ready', even ? sizesText(sizes.reduce((n, x) => n + x, 0), sizes.length) : count(sizes.length, 'team'), { links: can ? own + link('More', act('open', 'more')) : link('Control the match', act('open', 'join')) }) + `<div class="body">${squads(v)}
-    ${v.matches.length ? `<h2>Matches</h2>${v.matches.map((m) => matchRow(m, can)).join('')}` : ''}
+    ${v.matches.length ? `<h2>Matches</h2>${v.matches.map((m) => matchRow(m, me)).join('')}` : ''}
     ${can ? `<h2>What do you want to play?</h2><div class="half">${[['match', 'One match'], ['cup', cup]].map(([k, l]) => `<button type="button" class="choice mid" aria-pressed="${k === play}" ${act('pick', ['play', k])}>${l}</button>`).join('')}</div>
     ${oversSteppers(v)}
     ${play === 'cup' ? `<p class="quiet">With a draw, caps and awards.</p>${drawForm(v, ui)}`
@@ -370,11 +371,55 @@ function tournament(v, ui, me) {
   const can = me.organiser;
   const tab = ui.tab ?? (t.champion ? 'caps' : 'matches');
   const left = t.fixtures.filter((f) => f.status !== 'done').length;
-  const links = can ? link('More', act('open', 'more')) : link('Control the match', act('open', 'join'));
+  const links = me.past ? '' : can ? link('More', act('open', 'more')) : link('Control the match', act('open', 'join'));
   const top = t.champion ? champions(v, t, links) : head(t.teams.length === 2 ? 'The series' : 'Tournament', `${count(left, 'match', 'matches')} to play`, { links });
   const tabs = `<nav class="tabs">${[['matches', 'Matches'], ...(isKnockout(v) ? [] : [['table', 'Table']]), ['caps', 'Caps'], ['teams', 'Teams']].map(([k, l]) => `<button type="button" aria-pressed="${k === tab}" ${act('pick', ['tab', k])}>${l}</button>`).join('')}</nav>`;
-  const body = { matches: () => fixtures(v, ui, t, can), table: () => pointsTable(v, t), caps: () => caps(v, ui, t), teams: () => `${can && v.mode === 'direct' ? link('Change teams', send({ type: 'go', to: 'squads' })) : ''}${squads(v)}` }[tab]();
-  return `${top}${tabs}<div class="body">${body}</div>`;
+  const body = { matches: () => fixtures(v, ui, t, me), table: () => pointsTable(v, t), caps: () => caps(v, ui, t, me.past), teams: () => `${can && v.mode === 'direct' ? link('Change teams', send({ type: 'go', to: 'squads' })) : ''}${squads(v)}` }[tab]();
+  return `${top}${tabs}<div class="body">${me.past ? ui.pastButtons : ''}${body}</div>`;
+}
+
+// ---------------------------------------------------------------- past tournaments
+
+const day = (iso, more = {}) => new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', ...more });
+/** "26 Dec 2026", or "24 Dec to 26 Dec 2026" when it took more than a day. */
+const days = (a, b) => (!a ? '' : day(a) === day(b) ? day(a) : `${day(a, new Date(a).getFullYear() === new Date(b).getFullYear() ? { year: undefined } : {})} to ${day(b)}`);
+
+function pastPage(v, ui, me) {
+  const { list, career } = ui.past;
+  const tab = ui.pastTab ?? 'list';
+  const tabs = `<nav class="tabs">${[['list', 'Tournaments'], ['career', 'Career']].map(([k, l]) => `<button type="button" aria-pressed="${k === tab}" ${act('pick', ['pastTab', k])}>${l}</button>`).join('')}</nav>`;
+  const item = (x) => `<button type="button" class="past ${x.open ? 'open' : ''}" ${act('openPast', x.id)}><span class="small">${esc(x.kind)}, ${days(x.from, x.to)}</span><b>${esc(x.title)}</b><span class="small">${esc(x.text)}</span></button>`;
+  const listed = list.length ? `<div class="stack">${list.map(item).join('')}</div>`
+    : `<div class="empty">${CUP}<h2>Nothing here yet</h2><p>${v.tournament || v.matches.length ? 'What you are playing now comes here when you start something new.' : 'Play a tournament or a match. It comes here when you start something new.'} Every scorecard, the table and the caps are kept.</p></div>`;
+  return head('Past tournaments', list.length ? `${list.length} kept` : 'Every result, and what each player did') + tabs + `<div class="body">${tab === 'list' ? listed : careerList(ui, career)}</div>`;
+}
+
+const CAREER = { runs: ['Runs', (p) => p.runs, 'run'], wickets: ['Wickets', (p) => p.wickets, 'wicket'], titles: ['Titles', (p) => p.titles, 'title'] };
+function careerList(ui, career) {
+  if (!career.length) return `<div class="empty">${CUP}<h2>No matches yet</h2><p>Runs, wickets and awards from every match add up here.</p></div>`;
+  const by = ui.careerBy ?? 'runs';
+  const [, value, one] = CAREER[by];
+  const rows = [...career].sort((a, b) => value(b) - value(a) || b.runs - a.runs || b.wickets - a.wickets || a.name.localeCompare(b.name));
+  const block = (title, list) => (list.length ? `<h3>${title}</h3><dl class="facts">${list.map(([k, x]) => `<div><dt>${esc(k)}</dt><dd class="num">${esc(x)}</dd></div>`).join('')}</dl>` : '');
+  return `<div class="grid3">${Object.entries(CAREER).map(([k, [l]]) => `<button type="button" class="choice mid" aria-pressed="${k === by}" ${act('pick', ['careerBy', k])}>${l}</button>`).join('')}</div>
+    <p class="quiet small">Every match counts, also what is being played now. Super Overs don't. Tap a player for more.</p>
+    <div>${rows.map((p, i) => {
+      const open = ui.careerOpen === p.name;
+      return `<section class="line"><button type="button" class="row careerrow" aria-expanded="${open}" ${act('careerOpen', p.name)}><span><span class="quiet num">${i + 1}</span> <b>${esc(p.name)}</b><br><span class="quiet small">${count(p.matches, 'match', 'matches')}${by === 'runs' ? `, ${count(p.wickets, 'wicket')}` : `, ${count(p.runs, 'run')}`}</span></span><span class="value"><span class="num">${value(p)}</span><br><span class="quiet small">${value(p) === 1 ? one : `${one}s`}</span></span></button>
+        ${open ? `<div class="stack more">${block('Batting', p.batting)}${block('Bowling', p.bowling)}${block('Fielding', p.fielding)}${p.honours.length ? `<h3>Won</h3><p>${p.honours.map(([k, n]) => `${esc(k)}${n > 1 ? ` (${n} times)` : ''}`).join(', ')}</p>` : ''}${p.batting.length || p.bowling.length || p.fielding.length ? '' : '<p class="quiet">Did not bat or bowl.</p>'}</div>` : ''}</section>`;
+    }).join('')}</div>`;
+}
+
+/** One kept tournament, or the single matches played between two of them. Nothing here can change it. */
+function pastOne(ui, me) {
+  const { id, view: v } = ui.pastOne;
+  const line = ui.past.list.find((x) => x.id === id);
+  if (!line) return null;
+  const pastButtons = (line.open ? `<p class="note">This one is not finished. ${me.organiser ? 'You can go on from where it stopped.' : ''}</p>${me.organiser ? `<button class="btn main" ${send({ type: 'bringBack', id })}>Continue this ${v.tournament ? word(v.tournament) : 'match'}</button>` : ''}` : '');
+  const remove = me.organiser ? `<div class="body">${link('Delete this from the list', send({ type: 'deletePast', id }), 'red')}</div>` : '';
+  const seen = { organiser: false, past: id };
+  if (v.tournament) return tournament(v, { ...ui, tab: ui.tab, pastButtons, dealt: null, excel: {} }, seen) + remove;
+  return head(esc(line.title), `${days(line.from, line.to)}`) + `<div class="body">${pastButtons}${v.matches.map((m) => matchRow(m, seen)).join('')}<h2>Teams</h2>${squads(v)}</div>${remove}`;
 }
 
 function champions(v, t, links) {
@@ -388,12 +433,14 @@ function champions(v, t, links) {
   return `<header class="head won champions" style="${color(v, t.champion)}"><h1>${esc(t.championText)}</h1><div class="party">${mates.slice(0, half).join('')}${figure(v, squad.captainId, t.champion, { ...kit, trophy: true, cls: 'lead-dancer' })}${mates.slice(half).join('')}</div><nav class="links">${links}</nav></header>`;
 }
 
-function fixtures(v, ui, t, can) {
+function fixtures(v, ui, t, me) {
+  const can = me.organiser;
   const next = t.fixtures.find((f) => f.id === t.next);
   const teamsOf = (f) => `${tName(t, f.a)} v ${tName(t, f.b)}`;
-  const nextCard = next ? `<section class="panel nextup"><p>${next.status === 'todo' ? 'Next' : next.status === 'tied' ? 'Tied' : 'Being played'}: ${esc(next.label)}</p><h2>${teamsOf(next)}</h2>
+  const nextCard = next && !me.past ? `<section class="panel nextup"><p>${next.status === 'todo' ? 'Next' : next.status === 'tied' ? 'Tied' : 'Being played'}: ${esc(next.label)}</p><h2>${teamsOf(next)}</h2>
     ${can ? (next.status === 'todo' ? `<button class="btn light" ${send({ type: 'startMatch', fixtureId: next.id })}>Start this match</button><p class="small">${count(v.settings.overs, 'over')} each side, at most ${v.settings.maxOvers} per bowler</p>` : `<button class="btn light" ${send({ type: 'openMatch', matchId: next.matchId })}>${next.status === 'tied' ? 'Decide the match' : 'Continue'}</button>`) : ''}</section>` : '';
   const buttons = (f) => {
+    if (me.past && f.matchId) return `<div class="acts">${link('Scorecard', act('pastMatch', f.matchId))}</div>`;
     if (!can) return '';
     const list = [];
     if (f.noResult) list.push(link('Take it back', send({ type: 'resume', fixtureId: f.id })));
@@ -416,7 +463,7 @@ function fixtures(v, ui, t, can) {
   const laterChart = isKnockout(v) ? chart('The draw', `<p class="quiet small">Lose once and you are out.${straightIn.length ? ` Drawn straight into the next round: ${straightIn.join(', ')}.` : ''}</p>${knockoutBracket(v, t, tie)}`) : later.length ? chart(later.length > 1 ? 'Playoffs' : 'The final', `${t.leagueDone ? '' : `<p class="quiet small">The top ${t.through} teams in the table come here.</p>`}${bracket(v, t, later, (f, i) => tie(f, i + league.length))}`) : '';
   return `${nextCard}
     ${t.leagueDone ? laterChart + leagueChart : leagueChart + laterChart}
-    ${other.length ? `<h2>Other matches</h2>${other.map((m) => matchRow(m, can)).join('')}` : ''}
+    ${other.length ? `<h2>Other matches</h2>${other.map((m) => matchRow(m, me)).join('')}` : ''}
     ${can ? (ui.newDraw ? `<h2>New draw</h2>${drawForm(v, ui)}` : `<h2>Change</h2>${oversSteppers(v)}<div class="row">${link(t.started ? 'Make a new draw' : 'Draw again', act('pick', ['newDraw', true]))}${link('Remove the draw', send({ type: 'removeDraw' }))}</div>`) : ''}`;
 }
 
@@ -428,7 +475,7 @@ function pointsTable(v, t) {
     <p class="quiet small">${line ? `The top ${t.through} go through. ` : ''}A win is 2 points. A tie that stands or no result is 1 point each. Teams level on points are split by net run rate (NRR): runs an over scored, minus runs an over given away.</p>`;
 }
 
-function caps(v, ui, t) {
+function caps(v, ui, t, past) {
   const inTeam = (w) => (w.teamId ? tName(t, w.teamId) : '');
   const names = (a) => a.winners.map((w) => esc(w.name)).join(' and ');
   const list = (a) => (a.top.length > 1 ? `${link(ui.openList === a.key ? 'Hide the list' : 'Top players', act('openList', a.key))}${ui.openList === a.key ? `<ol class="rank">${a.top.map((w) => `<li><span><b>${esc(w.name)}</b> <span class="quiet small">${inTeam(w)}</span></span><b class="num">${esc(w.value)}</b></li>`).join('')}</ol>` : ''}` : '');
@@ -439,8 +486,8 @@ function caps(v, ui, t) {
     const under = (w?.more ? `<p class="quiet small">${esc(w.more)}</p>` : '') + list(a);
     return `<section class="hero" style="--c:${c};--on:${on}"><div class="top"><div><p class="wide">${a.title}</p><p class="small">${esc(a.about)}</p>${w ? `<p class="name">${names(a)}</p><p>${a.winners.length === 1 ? inTeam(w) : ''}</p><p class="num">${esc(w.value)}</p>` : '<p class="name">Nobody yet</p>'}</div>${w ? figure(v, w.id, w.teamId, { cap: c, capInk: on }) : capIcon(a.key)}</div>${under ? `<div class="under">${under}</div>` : ''}</section>`;
   };
-  return `<p class="quiet">${t.champion ? `Final winners of the ${word(t)}.` : 'The leaders so far. They change after every ball.'}</p>${t.awards.map(card).join('')}
-    ${t.champion ? excelNote(ui, t.id) : ''}${t.started ? excelLink(t.id, t.champion ? `Download the ${word(t)} in Excel` : `Download the ${word(t)} in Excel so far`) : ''}`;
+  return `<p class="quiet">${t.champion ? `Final winners of the ${word(t)}.` : past ? 'The leaders when it was put aside.' : 'The leaders so far. They change after every ball.'}</p>${t.awards.map(card).join('')}
+    ${t.champion ? excelNote(ui, t.id) : ''}${t.started ? excelLink(t.id, t.champion ? `Download the ${word(t)} in Excel` : `Download the ${word(t)} in Excel so far`, past) : ''}`;
 }
 
 // ---------------------------------------------------------------- match
@@ -560,7 +607,7 @@ function card(m, i) {
 }
 const cards = (m) => [...m.innings].reverse().map((i) => card(m, i)).join('<hr style="width:100%;border:0;border-top:2px solid var(--ink)">') || '<p>No balls yet.</p>';
 
-const excelLink = (id, label = 'Download Excel file') => `<a class="btn" style="display:grid;place-items:center;text-decoration:none;color:inherit" href="./api/scorecard?id=${encodeURIComponent(id)}" download>${label}</a>`;
+const excelLink = (id, label = 'Download Excel file', past = null) => `<a class="btn" style="display:grid;place-items:center;text-decoration:none;color:inherit" href="./api/scorecard?id=${encodeURIComponent(id)}${past ? `&past=${encodeURIComponent(past)}` : ''}" download>${label}</a>`;
 function excelNote(ui, id) {
   const x = ui.excel?.[id];
   if (!x) return '';
@@ -615,12 +662,12 @@ function avatarCard(v, ui) {
 function backupPage(v, ui, me) {
   const r = ui.restore;
   const here = me.phone ? 'this phone' : 'this laptop';
-  const holds = (players, matches) => `${count(players, 'player')} and ${count(matches, 'match', 'matches')}`;
+  const holds = (players, matches, past) => `${count(players, 'player')}, ${count(matches, 'match', 'matches')} and ${count(past, 'past tournament')}`;
   const day = r && !Number.isNaN(Date.parse(r.savedAt)) ? ` from ${esc(new Date(r.savedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }))}` : '';
-  return head('Backup', `${holds(v.players.length, v.matches.length)} on ${here}`) + `<div class="body">
-    ${r ? `<p class="warn">This backup${day} has ${holds(r.players, r.matches)}. Opening it replaces everything on ${here} now: ${holds(v.players.length, v.matches.length)}.</p>
+  return head('Backup', `${holds(v.players.length, v.matches.length, ui.pastCount)} on ${here}`) + `<div class="body">
+    ${r ? `<p class="warn">This backup${day} has ${holds(r.players, r.matches, r.past)}. Opening it replaces everything on ${here} now: ${holds(v.players.length, v.matches.length, ui.pastCount)}.</p>
       <div class="pair"><button class="btn" ${act('notNow')}>Keep this</button><button class="btn main" ${act('restore')}>Open the backup</button></div>`
-    : `<h2>Save</h2><p>One file with your players, teams, matches and scores. ${me.phone ? 'Everything is only on this phone, so save one after each match day.' : 'Keep it safe, or open it on your phone.'}</p>
+    : `<h2>Save</h2><p>One file with your players, teams, matches, scores and past tournaments. ${me.phone ? 'Everything is only on this phone, so save one after each match day.' : 'Keep it safe, or open it on your phone.'}</p>
       <a class="btn main link-btn" href="./api/backup" download>Save a backup file</a>
       <h2>Open</h2><p>Use this to move everything between your laptop and your phone. It replaces what is on ${here}.</p>
       <label class="btn outline link-btn" for="backup-file">Choose a backup file</label><input class="sr" type="file" id="backup-file" accept=".json,application/json,text/plain">`}</div>`;
@@ -653,6 +700,12 @@ function choosePage(v, ui) {
 export function overlay(v, ui, me) {
   switch (ui.overlay) {
     case 'scorecard': return v.match ? head('Scorecard', v.match.teams.map((t) => esc(t.name)).join(' v ')) + `<div class="body">${cards(v.match)}${v.match.innings.length ? excelLink(v.match.mainId, v.match.final ? undefined : 'Download Excel file so far') : ''}</div>` : null;
+    case 'past': return ui.past ? pastPage(v, ui, me) : null;
+    case 'pastOne': return ui.past && ui.pastOne ? pastOne(ui, me) : null;
+    case 'pastMatch': {
+      const m = ui.pastMatch?.match;
+      return m ? head(esc(m.final?.text ?? 'Not finished'), `${m.label ? `${esc(m.label)}. ` : ''}${m.teams.map((t) => esc(t.name)).join(' v ')}`) + `<div class="body">${m.award ? `<p class="note"><b>${esc(m.award.title)}: ${esc(m.award.name)}</b><br>${esc(m.award.text)}</p>` : ''}${cards(m)}${m.innings.length ? excelLink(m.mainId, undefined, ui.pastOne.id) : ''}</div>` : null;
+    }
     case 'standings': return v.tournament ? head(isKnockout(v) ? 'Caps' : 'Table and caps', '') + `<div class="body">${isKnockout(v) ? '' : pointsTable(v, v.tournament)}${caps(v, ui, v.tournament)}</div>` : null;
     case 'backup': return me.organiser ? backupPage(v, ui, me) : null;
     case 'through': return me.organiser ? throughPage(v, ui) : null;
@@ -664,7 +717,7 @@ export function overlay(v, ui, me) {
     case 'phones': return me.organiser ? head('Phones', 'Use the same Wi-Fi as the laptop') + `<div class="body"><p>Open this address in the phone's browser:</p>${(me.addresses ?? []).map((a) => `<p class="note strong" style="overflow-wrap:anywhere">${esc(a)}</p>`).join('') || '<p class="warn">The laptop is not on Wi-Fi.</p>'}
       <p>Anyone who opens it can watch live. To control the match from a phone, tap "Control the match" and type this code:</p><p class="note num" style="font-size:34px;letter-spacing:.12em">${esc(me.code)}</p>
       ${me.laptop ? link('Make a new code, and sign out other phones', act('newCode')) : ''}<p class="quiet small">If the page does not open, allow Node.js on private networks in Windows Firewall.</p></div>` : null;
-    case 'more': return me.organiser ? head('More', '') + `<div class="body stack" style="align-content:start">${me.phone ? '' : `<button class="btn" ${act('open', 'model')}>Language model</button><button class="btn" ${act('open', 'phones')}>Phones</button>`}<button class="btn" ${act('open', 'backup')}>Backup</button><button class="btn" ${act('open', 'players')}>Players</button>
+    case 'more': return me.organiser ? head('More', '') + `<div class="body stack" style="align-content:start">${me.phone ? '' : `<button class="btn" ${act('open', 'model')}>Language model</button><button class="btn" ${act('open', 'phones')}>Phones</button>`}<button class="btn" ${act('open', 'backup')}>Backup</button><button class="btn" ${act('open', 'players')}>Players</button><button class="btn" ${act('openHistory')}>Past tournaments</button>
       ${v.match?.fixtureId && !v.match.final && !v.match.isSuper ? `<button class="btn" ${noResult(v, v.match.fixtureId)}>End this match with no result</button>` : ''}
       ${v.match ? `<button class="btn" ${send({ type: 'showTeams' })}>Teams and other matches</button><button class="btn" ${send({ type: 'removeMatch', matchId: v.match.id })}>${v.match.isSuper ? 'Delete this Super Over' : 'Delete this match'}</button>` : ''}
       ${v.auction ? `<button class="btn" ${send({ type: 'restartAuction' })}>Start the auction again</button>` : ''}
