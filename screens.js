@@ -20,6 +20,8 @@ const capIcon = (key) => `<svg class="cap" viewBox="0 0 48 32" aria-hidden="true
 const json = (x) => esc(JSON.stringify(x));
 const send = (...actions) => `data-send="${json(actions)}"`;
 const act = (name, arg) => `data-do="${name}"${arg === undefined ? '' : ` data-arg="${json(arg)}"`}`;
+/** Stays at the top of every page but the first. app.js decides where it leads. */
+export const backBar = `<nav class="backbar"><button type="button" ${act('back')}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>Back</button></nav>`;
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const ball = '<svg class="ball" viewBox="0 0 200 200" aria-hidden="true"><circle cx="100" cy="100" r="98" fill="#870f22"/><path d="M98 6c42 56 42 132 0 188M116 6c42 56 42 132 0 188" fill="none" stroke="#f3b7bf" stroke-width="4"/><path d="M107 6c42 56 42 132 0 188" fill="none" stroke="#f3b7bf" stroke-width="7" stroke-dasharray="4 10"/></svg>';
 
@@ -49,17 +51,50 @@ const phoneNote = (me) => (!me.offlineReady ? '<p class="note">Getting ready to 
   : me.installed ? '<p class="quiet small">Works without internet. Everything stays on this phone.</p>'
   : '<div class="note stack"><b>Ready to work without internet. Now add it to your Home screen, before you add players.</b><span><b>Android (Chrome):</b> tap ⋮, then Add to Home screen or Install app.</span><span><b>iPhone (Safari):</b> tap Share, then Add to Home Screen.</span><span>Then always open it from that icon.</span></div>');
 
-export function home(v, ui, me) {
+/** What is going on now, for the card that brings you back to it: [small title, title, text, button]. */
+function underWay(v, can) {
+  const names = (list) => list.map(esc).join(' v ');
+  const open = v.matches.find((m) => !m.result);
+  const t = v.tournament;
+  const m = v.match;
+  if (m && !m.final) {
+    const i = m.innings.at(-1);
+    return [m.label ? esc(m.label) : 'Match', names(m.teams.map((x) => x.name)), i ? `${teamName(m, i.batting)} ${i.runs}/${i.wickets} in ${i.oversText} ${i.oversText === '1' ? 'over' : 'overs'}` : 'About to start', can ? 'Continue the match' : 'Watch live'];
+  }
+  if (t?.champion) return [t.teams.length === 2 ? 'Series finished' : 'Tournament finished', esc(t.championText), 'See the caps and every match.', 'Open'];
+  if (t) {
+    const next = t.fixtures.find((f) => f.id === t.next);
+    return [t.teams.length === 2 ? 'Series' : 'Tournament', `${count(t.fixtures.filter((f) => f.status !== 'done').length, 'match', 'matches')} to play`, next?.a && next.b ? `${next.status === 'todo' ? 'Next' : 'Not finished'}: ${tName(t, next.a)} v ${tName(t, next.b)}` : '', can ? 'Continue' : 'Watch live'];
+  }
+  if (m) return ['Last match', esc(m.final.text), '', can ? 'Open' : 'See the scorecard'];
+  if (open) return ['Not finished', names(open.teams), '', can ? 'Continue' : 'Watch live'];
+  if (v.screen === 'auction') return ['Auction', v.auction.lot ? `Player ${v.auction.number} of ${v.auction.of}` : `${count(v.auction.leftovers.length, 'player')} left`, v.auction.lot ? `${esc(v.auction.lot.name)} is up for bids.` : 'The last round.', can ? 'Continue the auction' : 'Watch live'];
+  if (v.screen === 'teams') return ['Teams are ready', names(v.squads.map((x) => x.name)), v.matches.length ? `${count(v.matches.length, 'match', 'matches')} played` : 'Ready to play.', can ? 'Continue' : 'See the teams'];
+  if (v.screen === 'squads') return ['Without an auction', 'Making the teams', v.squads.some((x) => x.squad.length) ? `${count(v.squads.reduce((n, x) => n + x.squad.length, 0), 'player')} in teams so far.` : 'Nobody is in a team yet.', can ? 'Continue' : 'Watch'];
+  return ['New auction', 'Getting ready', v.playing ? `${count(v.playing, 'player')} so far.` : 'No players yet.', can ? 'Continue' : 'Watch'];
+}
+
+/** The first page. Whatever is going on stays as it is while you are here. */
+export function landing(v, ui, me) {
   const can = me.organiser;
   const n = v.players.length;
-  const pick = (mode, title, text, role, kit) => `<button type="button" class="start" ${!can ? 'disabled' : mode === 'players' ? act('open', mode) : send({ type: 'choose', mode })}><span><span class="wide">${title}</span><span>${text}</span></span>${dancer({ id: mode, name: title, role, look: kit.look }, kit)}</button>`;
-  return head('Cricket', can ? 'What do you want to do?' : 'Waiting for the organiser to start.', { links: mainLinks(me), art: true }) + `<div class="body">
+  const begun = !!v.auction || v.matches.length > 0 || !!v.tournament;
+  const now = v.screen === 'home' ? null : underWay(v, can);
+  const pick = (mode, title, text, art) => `<button type="button" class="start" ${mode === 'players' ? act('open', mode) : send(...(begun ? [{ type: 'newGame' }] : []), { type: 'choose', mode })}><span><span class="wide">${title}</span><span>${text}</span></span>${art}</button>`;
+  const figureOf = (id, role, look, shirt, ink, more = {}) => dancer({ id, name: id, role, look }, { shirt, ink, ...more });
+  const faces = [...v.players].sort((x, y) => x.name.localeCompare(y.name)).slice(0, 3).map((p) => dancer(p, { still: true, shirt: '#a8132a', ink: '#fff' })).join('');
+  return `<header class="head hero-page">${ball}<h1>Cricket</h1><p>${can || now ? 'Run the auction, score every ball, crown the champions.' : 'Waiting for the organiser to start.'}</p>
+      <div class="party">${figureOf('Bowler', 'bowler', 0, '#1d4ed8', '#fff')}${figureOf('Champion', 'batter', 3, '#ffb81c', '#1a1712', { trophy: true, cls: 'lead-dancer' })}${figureOf('Keeper', 'keeper', 6, '#15803d', '#fff')}</div></header>
+    <div class="body">
     ${me.phone ? phoneNote(me) : ''}
-    ${pick('players', 'Players', `${n ? `${n} in your list.` : 'Start here.'} Add players, set their skills and choose their avatars.`, 'keeper', { shirt: '#a8132a', ink: '#fff', look: 6 })}
-    ${pick('direct', 'Match without auction', 'Put players in teams and start scoring. One match, a series or a tournament.', 'batter', { shirt: '#1d4ed8', ink: '#fff', look: 3 })}
-    ${pick('auction', 'Auction first', 'Captains bid for the players in your list. You can play matches with the teams afterwards.', 'bowler', { shirt: '#ffb81c', ink: '#1a1712', look: 0 })}</div>`;
+    ${now ? `<section class="now"><p>${now[0]}</p><h2>${now[1]}</h2>${now[2] ? `<p>${now[2]}</p>` : ''}<button class="btn main" ${act('enter')}>${now[3]}</button></section>` : ''}
+    ${can ? `${now ? '' : '<h2>What do you want to do?</h2>'}
+    ${pick('players', 'Players', `${n ? `${n} in your list.` : 'Start here.'} Add players, set their skills and choose their avatars.`, faces ? `<span class="trio">${faces}</span>` : figureOf('Players', 'keeper', 6, '#a8132a', '#fff'))}
+    ${now ? `<h2 class="gap">${begun ? 'Start something new' : 'Or choose again'}</h2>` : ''}
+    ${pick('direct', 'Match without auction', 'Put players in teams and start scoring. One match, a series or a tournament.', figureOf('Match', 'batter', 3, '#1d4ed8', '#fff'))}
+    ${pick('auction', 'Auction first', 'Captains bid for the players in your list. You can play matches with the teams afterwards.', figureOf('Auction', 'bowler', 0, '#ffb81c', '#1a1712'))}` : ''}
+    <nav class="links foot">${mainLinks(me)}</nav></div>`;
 }
-const startPage = (v) => (v.matches.length || v.tournament ? '' : link('Start page', send({ type: 'go', to: 'home' })));
 
 // ---------------------------------------------------------------- teams without an auction
 
@@ -74,7 +109,7 @@ export function squadEditor(v, ui, me) {
   const free = freePlayers(v).length;
   const sizes = v.squads.map((t) => t.squad.length);
   const uneven = !small.length && Math.min(...sizes) !== Math.max(...sizes);
-  return head('Your teams', v.players.length ? 'Choose from your players, or type new names.' : 'Type the names. Skills are not needed.', { links: startPage(v) + link('More', act('open', 'more')) }) + `<div class="body">
+  return head('Your teams', v.players.length ? 'Choose from your players, or type new names.' : 'Type the names. Skills are not needed.', { links: link('More', act('open', 'more')) }) + `<div class="body">
     ${v.tournament ? '<p class="note">Changes count from the next match. Finished matches keep the players they had.</p>' : `<div>${stepper('Teams', 'teams', v.settings.teams, v.limits.teams, true)}</div>`}
     ${v.squads.map((t) => `<section class="squad edit" style="${color(v, t.id)}"><div class="top"><label class="sr" for="team-${t.id}">Team name</label><input class="teamname" id="team-${t.id}" maxlength="24" value="${esc(t.name)}" data-team-name="${t.id}"><span>${count(t.squad.length, 'player')}</span></div>
       ${t.squad.map((p) => `<button type="button" class="row" ${act('editPlayer', p.id)}><b>${esc(p.name)}</b><span class="quiet small">${[p.captain ? 'Captain' : '', p.rated ? ROLE_NAMES[p.role].short : ''].filter(Boolean).join(', ') || 'Change'}</span></button>`).join('')}
@@ -92,7 +127,7 @@ export function setup(v, ui, me) {
   const s = v.settings;
   const can = me.organiser;
   const auto = v.money?.autoLimits ?? {};
-  return head('New auction', 'Change any number. Nothing is fixed.', { links: (can ? startPage(v) : '') + mainLinks(me) }) + `<div class="body">
+  return head('New auction', 'Change any number. Nothing is fixed.', { links: mainLinks(me) }) + `<div class="body">
     <div>
       ${stepper('Teams', 'teams', s.teams, v.limits.teams, can)}
       ${stepper('Total players', 'totalPlayers', s.totalPlayers, v.limits.totalPlayers, can)}
@@ -121,7 +156,7 @@ export function playerForm(v, ui) {
   const list = ui.overlay === 'players';
   const total = v.settings.totalPlayers;
   const direct = v.mode === 'direct';
-  return head(d.id ? 'Change player' : 'Add players', d.id ? esc(v.players.find((p) => p.id === d.id)?.name) : direct ? 'Ratings are optional' : list ? 'New players go into your list' : `Player ${n + 1} of ${Math.max(total, n + 1)}`) + `<div class="body">
+  return head(d.id ? 'Change player' : 'Add players', d.id ? esc(v.players.find((p) => p.id === d.id)?.name) : direct ? 'Ratings are optional' : list ? 'New players go into your list' : `Player ${n + 1} of ${Math.max(total, n + 1)}`, { links: v.screen === 'players' && !list && n ? link(`Players so far (${n})`, send({ type: 'go', to: 'ready' })) : '' }) + `<div class="body">
     ${ui.said ? `<p class="said">${esc(ui.said)}</p>` : ''}
     <div class="show looks"><button type="button" aria-label="Previous look" ${act('look', -1)}>‹</button><div id="p-pic">${draftPicture(d)}</div><button type="button" aria-label="Next look" ${act('look', 1)}>›</button></div>
     <div class="card">
@@ -136,7 +171,7 @@ export function playerForm(v, ui) {
     ${direct ? '<p class="quiet">Ratings are optional. They only decide the role shown next to the name.</p>' : d.priceOverride != null || ui.editPrice
       ? `<label class="block">Your own price<input id="p-own" class="field" type="number" inputmode="numeric" min="1" value="${d.priceOverride ?? ''}" placeholder="${auto}" data-draft="priceOverride"></label>${link(`Use the price from skills (${money(auto)})`, act('autoPrice'))}`
       : `<p class="quiet">Price comes from skills. Tap a dot to change a rating, or ${link('set your own price', act('ownPrice'))}.</p>`}
-    <div class="pair push"><button class="btn" ${act('cancelPlayer')}>${list || (n && !direct) ? 'All players' : 'Back'}</button><button class="btn main" ${act('savePlayer')}>Save player</button></div>
+    <div class="pair push"><button class="btn" ${act('back')}>Back</button><button class="btn main" ${act('savePlayer')}>Save player</button></div>
     ${list && !d.id ? `<button class="btn outline" ${act('savePlayer', true)}>Save and add another</button>` : ''}
     ${d.id ? `<button class="btn" ${act('removePlayer', d.id)}>Remove this player</button>` : ''}</div>`;
 }
@@ -157,7 +192,7 @@ export function ready(v, ui, me) {
   const n = v.playing;
   const missing = v.teams.filter((t) => !t.captainId).length;
   const enough = n >= v.teams.length * 2;
-  return head(`${count(n, 'player')} ready`, n < s.totalPlayers ? `You planned ${s.totalPlayers}` : sizesText(n, s.teams), { links: (can ? startPage(v) + link('Auction settings', send({ type: 'go', to: 'setup' })) : '') + mainLinks(me) }) + `
+  return head(`${count(n, 'player')} ready`, n < s.totalPlayers ? `You planned ${s.totalPlayers}` : sizesText(n, s.teams), { links: (can ? link('Auction settings', send({ type: 'go', to: 'setup' })) : '') + mainLinks(me) }) + `
     <section class="panel"><div class="half"><div><div class="num">${money(m.total)}</div>All players at base price</div>${m.share ? `<div><div class="num">${money(m.share)}</div>Full share, with ${s.extraPct}% extra</div>` : ''}</div>
       ${m.teams ? `<div class="split stack">${m.teams.map((t, i) => `<div class="row"><span>${esc(v.teams[i].name)}<br><span class="small">${count(t.size, 'player')}, captain ${money(t.captainPrice)}</span></span><span class="num">${money(t.money)}</span></div>`).join('')}</div><p class="small">Money to bid with. A captain's own price comes off the full share, but every team keeps enough to fill its places.</p>` : `<p class="split">${missing ? `Choose ${missing === 1 ? 'one more captain' : `${missing} captains`} to see the money for each team.` : 'Add more players to see the money.'}</p>`}</section>
     <div class="body">
@@ -324,7 +359,7 @@ function throughPage(v, ui) {
   const f = t?.fixtures.find((x) => x.id === ui.through);
   if (!f?.a || !f.b) return null;
   return head('Who goes through?', esc(f.label)) + `<div class="body"><p>${f.status === 'tied' ? 'The match is tied and there is no Super Over.' : f.status === 'live' ? 'The match ends here, without a result.' : 'The match is not played.'} A knockout has no points table, so you decide, for example with a coin toss.</p>
-    <div class="versus">${['a', 'b'].map((k) => `<button type="button" class="slot" style="${color(v, f[k])}" ${send({ type: 'noResult', fixtureId: f.id, through: f[k] })}><b>${tName(t, f[k])}</b><span class="small">goes through</span></button>`).join('<b class="vs">v</b>')}</div>${back}</div>`;
+    <div class="versus">${['a', 'b'].map((k) => `<button type="button" class="slot" style="${color(v, f[k])}" ${send({ type: 'noResult', fixtureId: f.id, through: f[k] })}><b>${tName(t, f[k])}</b><span class="small">goes through</span></button>`).join('<b class="vs">v</b>')}</div></div>`;
 }
 const isKnockout = (v) => v.tournament?.playoffs === 'knockout';
 /** Ending a match without a winner: a question in a league, a choice in a knockout. */
@@ -565,8 +600,6 @@ export function understood(ui) {
 
 export const confirmBox = (ui) => `<div class="body"><h2>Are you sure?</h2><p class="warn">${esc(ui.confirm.text)}</p><div class="pair push"><button class="btn" ${act('no')}>No, go back</button><button class="btn main" ${act('yes')}>Yes, do it</button></div></div>`;
 
-const back = `<button class="btn main push" ${act('open', null)}>Back</button>`;
-
 function avatarCard(v, ui) {
   const p = v.players.find((x) => x.id === ui.avatarId);
   if (!p) return null;
@@ -576,7 +609,7 @@ function avatarCard(v, ui) {
     <div class="grid3">${[['man', 'Man'], ['woman', 'Woman'], [null, 'Not set']].map(([k, l]) => `<button type="button" class="choice mid" aria-pressed="${g === k}" ${set({ gender: k })}>${l}</button>`).join('')}</div>
     <p class="quiet small">This also decides between "Man of the match" and "Woman of the match". Not set gives "Player of the match".</p>
     <div class="grid3" style="grid-template-columns:1fr 1fr"><button class="btn" ${set({ look: (lookOf(p) + LOOK_COUNT - 1) % LOOK_COUNT })}>Previous look</button><button class="btn" ${set({ look: (lookOf(p) + 1) % LOOK_COUNT })}>Next look</button></div>
-    <button class="btn main push" ${act('avatarDone')}>Done</button></div>`;
+    <button class="btn main push" ${act('back')}>Done</button></div>`;
 }
 
 function backupPage(v, ui, me) {
@@ -590,8 +623,7 @@ function backupPage(v, ui, me) {
     : `<h2>Save</h2><p>One file with your players, teams, matches and scores. ${me.phone ? 'Everything is only on this phone, so save one after each match day.' : 'Keep it safe, or open it on your phone.'}</p>
       <a class="btn main link-btn" href="./api/backup" download>Save a backup file</a>
       <h2>Open</h2><p>Use this to move everything between your laptop and your phone. It replaces what is on ${here}.</p>
-      <label class="btn outline link-btn" for="backup-file">Choose a backup file</label><input class="sr" type="file" id="backup-file" accept=".json,application/json,text/plain">`}
-    ${back}</div>`;
+      <label class="btn outline link-btn" for="backup-file">Choose a backup file</label><input class="sr" type="file" id="backup-file" accept=".json,application/json,text/plain">`}</div>`;
 }
 
 /** Everyone who ever plays, one card each. Auctions and teams both take their players from here. */
@@ -605,7 +637,7 @@ function playersPage(v, ui) {
       : `<button class="btn main" ${act('addPlayer')}>Add a player</button>
     <form data-form="names"><label class="block small" for="new-names">Or add many names at once, and set their skills later</label><div class="adder"><input class="field" id="new-names" autocomplete="off" enterkeyhint="done" maxlength="1200" placeholder="Amit, Priya, Dev" data-ui="names" value="${esc(ui.names)}"><button class="btn">Add</button></div></form>`}
     ${n ? `<p class="quiet small">Tap a player to change ${locked ? 'the avatar' : 'the name, skills or avatar'}.</p><div class="people">${[...v.players].sort((a, b) => a.name.localeCompare(b.name)).map(card).join('')}</div>` : ''}
-    ${v.screen === 'home' && n ? link('Delete all players', send({ type: 'clearPlayers' })) : ''}${back}</div>`;
+    ${n && (v.screen === 'home' || (ui.landing && ['setup', 'squads'].includes(v.screen) && !v.matches.length && !v.tournament)) ? link('Delete all players', send({ type: 'clearPlayers' })) : ''}</div>`;
 }
 
 /** Tick players from the list for one team. */
@@ -615,28 +647,28 @@ function choosePage(v, ui) {
   const free = freePlayers(v);
   const n = free.filter((p) => ui.chosen.includes(p.id)).length;
   return head(esc(t.name), 'Tap everyone who plays for this team') + `<div class="body"><div class="faces">${free.map((p) => `<button type="button" aria-pressed="${ui.chosen.includes(p.id)}" ${act('tickPlayer', p.id)}>${dancer(p, { still: true, shirt: colors(v, t.id)[0], ink: colors(v, t.id)[1] })}<span>${esc(p.name)}</span></button>`).join('')}</div>
-    <div class="pair push stick"><button class="btn" ${act('open', null)}>Back</button><button class="btn main" ${n ? act('addChosen') : 'disabled'}>${n ? `Add ${count(n, 'player')}` : 'Nobody chosen yet'}</button></div></div>`;
+    <div class="pair push stick"><button class="btn" ${act('back')}>Back</button><button class="btn main" ${n ? act('addChosen') : 'disabled'}>${n ? `Add ${count(n, 'player')}` : 'Nobody chosen yet'}</button></div></div>`;
 }
 
 export function overlay(v, ui, me) {
   switch (ui.overlay) {
-    case 'scorecard': return v.match ? head('Scorecard', v.match.teams.map((t) => esc(t.name)).join(' v ')) + `<div class="body">${cards(v.match)}${v.match.innings.length ? excelLink(v.match.mainId, v.match.final ? undefined : 'Download Excel file so far') : ''}${back}</div>` : null;
-    case 'standings': return v.tournament ? head(isKnockout(v) ? 'Caps' : 'Table and caps', '') + `<div class="body">${isKnockout(v) ? '' : pointsTable(v, v.tournament)}${caps(v, ui, v.tournament)}${back}</div>` : null;
+    case 'scorecard': return v.match ? head('Scorecard', v.match.teams.map((t) => esc(t.name)).join(' v ')) + `<div class="body">${cards(v.match)}${v.match.innings.length ? excelLink(v.match.mainId, v.match.final ? undefined : 'Download Excel file so far') : ''}</div>` : null;
+    case 'standings': return v.tournament ? head(isKnockout(v) ? 'Caps' : 'Table and caps', '') + `<div class="body">${isKnockout(v) ? '' : pointsTable(v, v.tournament)}${caps(v, ui, v.tournament)}</div>` : null;
     case 'backup': return me.organiser ? backupPage(v, ui, me) : null;
     case 'through': return me.organiser ? throughPage(v, ui) : null;
     case 'players': return me.organiser ? playersPage(v, ui) : null;
     case 'choose': return me.organiser && v.mode === 'direct' ? choosePage(v, ui) : null;
     case 'avatar': return me.organiser ? avatarCard(v, ui) : null;
-    case 'squads': return v.squads ? head('Teams so far', '') + `<div class="body">${squads(v)}${back}</div>` : null;
-    case 'join': return head('Control the match', 'For the organiser') + `<form class="body" data-form="join"><label class="block">Code shown on the laptop, under Phones<input id="join-code" class="field" inputmode="numeric" autocomplete="off" maxlength="6" data-ui="code" value="${esc(ui.code)}"></label><p class="quiet">Without the code you can still watch live.</p><div class="pair push"><button type="button" class="btn" ${act('open', null)}>Back</button><button class="btn main">Use this code</button></div></form>`;
+    case 'squads': return v.squads ? head('Teams so far', '') + `<div class="body">${squads(v)}</div>` : null;
+    case 'join': return head('Control the match', 'For the organiser') + `<form class="body" data-form="join"><label class="block">Code shown on the laptop, under Phones<input id="join-code" class="field" inputmode="numeric" autocomplete="off" maxlength="6" data-ui="code" value="${esc(ui.code)}"></label><p class="quiet">Without the code you can still watch live.</p><div class="pair push"><button type="button" class="btn" ${act('back')}>Back</button><button class="btn main">Use this code</button></div></form>`;
     case 'phones': return me.organiser ? head('Phones', 'Use the same Wi-Fi as the laptop') + `<div class="body"><p>Open this address in the phone's browser:</p>${(me.addresses ?? []).map((a) => `<p class="note strong" style="overflow-wrap:anywhere">${esc(a)}</p>`).join('') || '<p class="warn">The laptop is not on Wi-Fi.</p>'}
       <p>Anyone who opens it can watch live. To control the match from a phone, tap "Control the match" and type this code:</p><p class="note num" style="font-size:34px;letter-spacing:.12em">${esc(me.code)}</p>
-      ${me.laptop ? link('Make a new code, and sign out other phones', act('newCode')) : ''}<p class="quiet small">If the page does not open, allow Node.js on private networks in Windows Firewall.</p>${back}</div>` : null;
+      ${me.laptop ? link('Make a new code, and sign out other phones', act('newCode')) : ''}<p class="quiet small">If the page does not open, allow Node.js on private networks in Windows Firewall.</p></div>` : null;
     case 'more': return me.organiser ? head('More', '') + `<div class="body stack" style="align-content:start">${me.phone ? '' : `<button class="btn" ${act('open', 'model')}>Language model</button><button class="btn" ${act('open', 'phones')}>Phones</button>`}<button class="btn" ${act('open', 'backup')}>Backup</button><button class="btn" ${act('open', 'players')}>Players</button>
       ${v.match?.fixtureId && !v.match.final && !v.match.isSuper ? `<button class="btn" ${noResult(v, v.match.fixtureId)}>End this match with no result</button>` : ''}
       ${v.match ? `<button class="btn" ${send({ type: 'showTeams' })}>Teams and other matches</button><button class="btn" ${send({ type: 'removeMatch', matchId: v.match.id })}>${v.match.isSuper ? 'Delete this Super Over' : 'Delete this match'}</button>` : ''}
       ${v.auction ? `<button class="btn" ${send({ type: 'restartAuction' })}>Start the auction again</button>` : ''}
-      <button class="btn" ${send({ type: 'newGame', keepTeams: true })}>Start again with the same teams</button><button class="btn" ${send({ type: 'newGame' })}>Start again with new teams</button>${back}</div>` : null;
+      <button class="btn" ${send({ type: 'newGame', keepTeams: true })}>Start again with the same teams</button><button class="btn" ${send({ type: 'newGame' })}>Start again with new teams</button></div>` : null;
     case 'model': return me.organiser ? model(ui) : null;
     default: return null;
   }
@@ -657,5 +689,5 @@ function model(ui) {
       ${c.backup ? `<details ${c.hasKey ? '' : 'open'}><summary class="strong" style="padding:8px 0">Online service</summary><div class="stack" style="gap:14px;margin-top:8px">${online}</div></details>` : ''}` : online}
     <p class="note">The app works out money, limits and scores itself. The model never does the sums. Every button works without a model.</p>
     ${ui.modelCheck ? `<p class="${ui.modelCheck.ok ? 'note' : 'warn'}" role="status">${esc(ui.modelCheck.text)}</p>` : ''}
-    <div class="pair push"><button type="button" class="btn" ${act('open', null)}>Back</button><button class="btn main">Use this model</button></div></form>`;
+    <div class="pair push"><button type="button" class="btn" ${act('back')}>Back</button><button class="btn main">Use this model</button></div></form>`;
 }

@@ -17,9 +17,9 @@ const STAY = ['avatar', 'savePlayer', 'removePlayer', 'clearPlayers'];
 const newWicket = () => ({ how: '', out: '', end: '', runs: 0, kind: 'bat', fielder: '' });
 
 let live = null; // {rev, view} from the laptop
-let me = { organiser: false };
+let me = null; // who this is, from /api/me
 let busy = false;
-const ui = { overlay: null, draft: newPlayer(), said: '', card: null, confirm: null, runsAs: 'bat', join: {}, names: '', forTeam: null, chosen: [] };
+const ui = { overlay: null, under: [], landing: sessionStorage.getItem('cricket.page') !== 'in', draft: newPlayer(), said: '', card: null, confirm: null, runsAs: 'bat', join: {}, names: '', forTeam: null, chosen: [] };
 
 const ICONS = {
   mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
@@ -34,8 +34,9 @@ function content() {
   if (ui.overlay === 'players' && ui.editing && me.organiser && !v.auction) return screens.playerForm(v, ui);
   const side = ui.overlay && screens.overlay(v, ui, me);
   if (side) return side;
+  Object.assign(ui, { overlay: null, under: [] }); // that page has nothing to show any more
   if (ui.card) return screens.understood(ui);
-  if (v.screen === 'home') return screens.home(v, ui, me);
+  if (atLanding()) return screens.landing(v, ui, me);
   if (v.screen === 'squads') return ui.editing && me.organiser ? screens.playerForm(v, ui) : screens.squadEditor(v, ui, me);
   if (v.screen === 'setup') return screens.setup(v, ui, me);
   if (v.screen === 'players') return me.organiser ? screens.playerForm(v, ui) : screens.playersWait(v);
@@ -45,22 +46,37 @@ function content() {
   return screens.match(v, ui, me);
 }
 
+/** The first page: chosen with Back, when the app is opened, or because nothing has started. */
+const atLanding = () => ui.landing || live.view.screen === 'home';
+function setLanding(on) {
+  if (ui.landing !== on) window.scrollTo(0, 0);
+  ui.landing = on;
+  // After a reload you are still where you were. Opening the app again starts at the first page.
+  if (on) sessionStorage.removeItem('cricket.page'); else sessionStorage.setItem('cricket.page', 'in');
+}
+
 function render() {
-  if (!live) return;
+  if (!live || !me) return;
   const at = document.activeElement;
   const keep = at?.id && $('screen').contains(at) ? { id: at.id, value: at.value, from: at.selectionStart, to: at.selectionEnd } : null;
   // Animations are told how long they have been running, so drawing again never restarts them.
   $('screen').style.setProperty('--beat', `${-((performance.now() / 1000) % 240).toFixed(3)}s`);
   $('screen').style.setProperty('--in', `${-((performance.now() - placeAt) / 1000).toFixed(3)}s`);
-  $('screen').innerHTML = content();
+  const page = content();
+  $('screen').innerHTML = (trail().length ? screens.backBar : '') + page;
+  // The Back bar takes the colour of the page under it, for example of the team that won.
+  const top = document.querySelector('#screen > .backbar');
+  const header = top && document.querySelector('#screen > .head');
+  if (header) { const c = getComputedStyle(header); Object.assign(top.style, { background: c.backgroundColor, color: c.color }); }
   if (keep && $(keep.id)) {
     const el = $(keep.id);
     el.focus({ preventScroll: true });
     if (keep.from != null) try { el.setSelectionRange(keep.from, keep.to); } catch { /* number boxes have no selection */ }
   }
-  const canType = me.organiser && !ui.overlay && !ui.confirm && !ui.card && !['teams', 'home'].includes(live.view.screen) && live.view.match?.phase !== 'done';
+  const canType = me.organiser && !ui.overlay && !ui.confirm && !ui.card && !atLanding() && live.view.screen !== 'teams' && live.view.match?.phase !== 'done';
   $('bar').hidden = !canType;
   drawSend();
+  keepHistory();
 }
 function drawSend() {
   const typed = $('said').value.trim();
@@ -68,6 +84,64 @@ function drawSend() {
   $('send').setAttribute('aria-label', typed ? 'Send' : 'Speak');
   $('send').disabled = busy;
 }
+
+// ---------------------------------------------------------------- going back
+
+/**
+ * Every step between the first page and what is on the screen now, as what undoes it. Back takes
+ * the last one, so it always goes up one page and never changes a score.
+ */
+function trail() {
+  const v = live.view;
+  const steps = [];
+  const go = (to) => () => act([{ type: 'go', to }]);
+  if (!atLanding()) {
+    steps.push(() => setLanding(true));
+    if (me.organiser) {
+      if (['players', 'ready'].includes(v.screen)) steps.push(go('setup'));
+      if (v.screen === 'squads' && (ui.fromTeams || v.matches.length || v.tournament) && v.squads.every((t) => t.squad.length >= 2)) steps.push(go('teams'));
+      if (v.screen === 'match') steps.push(() => act([{ type: 'showTeams' }]));
+      if (ui.newDraw) steps.push(() => { ui.newDraw = false; });
+      if (ui.extra) steps.push(() => { ui.extra = null; });
+      if (ui.wicket) steps.push(() => { ui.wicket = null; });
+      if (ui.editing && !ui.overlay) steps.push(closePlayer);
+    }
+  }
+  if (ui.card) steps.push(() => (ui.card.answer ? handlers.dropCard() : handlers.fixCard()));
+  if (ui.overlay) {
+    for (const _ of [...ui.under, ui.overlay]) steps.push(closeOverlay);
+    if (ui.editing) steps.push(closePlayer);
+    if (ui.restore) steps.push(handlers.notNow);
+  }
+  if (ui.confirm) steps.push(handlers.no);
+  return steps;
+}
+function openOverlay(name) {
+  if (ui.overlay) ui.under.push(ui.overlay);
+  Object.assign(ui, { overlay: name, editing: false, restore: null });
+  window.scrollTo(0, 0);
+}
+function closeOverlay() { Object.assign(ui, { overlay: ui.under.pop() ?? null, editing: false }); window.scrollTo(0, 0); }
+function closePlayer() { resetDraft(); ui.editing = false; backToList(); }
+
+// The phone's own Back button does the same. For that the browser's history gets one entry for
+// each step of the trail; `depth` is where we are in it.
+let depth = history.state?.depth ?? 0;
+let travelling = false; // history moves a moment after it is asked to
+function keepHistory() {
+  if (busy || travelling || !live || !me) return;
+  const want = trail().length;
+  while (depth < want) history.pushState({ depth: ++depth }, '');
+  if (depth > want) { travelling = true; history.go(want - depth); }
+}
+window.addEventListener('popstate', (e) => {
+  const now = e.state?.depth ?? 0;
+  const back = now < depth && !travelling;
+  travelling = false;
+  depth = now;
+  if (back && live && me) handlers.back();
+  render();
+});
 
 let toastTimer;
 function toast(text, good = false) {
@@ -86,6 +160,9 @@ function moved() {
   const m = v.match;
   const place = [v.screen, v.auction?.lot?.id, m?.id, m?.phase, m?.innings.at(-1)?.need, m?.innings.at(-1)?.overs.length, m?.innings.length, v.tournament?.id].join('|');
   if (place === lastPlace) return;
+  if (lastPlace.startsWith('home|')) setLanding(false); // it has started, here or on another device
+  // Changing teams that were ready is a step from that page, not the first step.
+  ui.fromTeams = v.screen === 'squads' && (ui.fromTeams || lastPlace.startsWith('teams|'));
   // A draw made while this screen is open is dealt out one match at a time.
   const drawId = v.tournament?.id ?? null;
   ui.dealt = lastPlace && drawId !== ui.drawId ? drawId : null;
@@ -101,7 +178,7 @@ async function run(work) {
   if (busy) return false;
   busy = true;
   drawSend();
-  try { await work(); return true; } catch (err) { toast(err.message); return false; } finally { busy = false; drawSend(); }
+  try { await work(); return true; } catch (err) { toast(err.message); return false; } finally { busy = false; drawSend(); keepHistory(); }
 }
 
 /** Send actions. When a rule asks "are you sure?", show the question first. */
@@ -114,7 +191,11 @@ const act = (actions, after, rev = live.rev) => run(async () => {
     return render();
   }
   toast('');
-  Object.assign(ui, { extra: null, wicket: null, bidFor: null, ownBid: '', overlay: actions.every((a) => STAY.includes(a.type)) ? ui.overlay : null });
+  Object.assign(ui, { extra: null, wicket: null, bidFor: null, ownBid: '' });
+  if (!actions.every((a) => STAY.includes(a.type))) {
+    Object.assign(ui, { overlay: null, under: [] });
+    setLanding(actions.at(-1).type === 'newGame');
+  }
   after?.();
   render();
 });
@@ -130,7 +211,9 @@ function show(next, always = false) {
 }
 
 async function loadMe() {
-  me = await call('/api/me');
+  const first = !me;
+  try { me = await call('/api/me'); } catch (err) { me ??= { organiser: false }; render(); throw err; }
+  if (first && !me.organiser) setLanding(false); // whoever watches wants to see the match
   render();
 }
 
@@ -143,20 +226,18 @@ function setPath(path, value) {
 }
 
 const handlers = {
+  back() { trail().at(-1)?.(); },
+  enter() { setLanding(false); },
   open(name) {
-    ui.overlay = name;
-    ui.editing = false;
-    ui.restore = null;
+    openOverlay(name);
     if (name === 'model') { ui.model = structuredClone(me.model); ui.model.key = ''; ui.modelCheck = null; }
-    window.scrollTo(0, 0);
     if (name === 'phones') loadMe().catch((e) => toast(e.message));
   },
   pick([path, value]) {
     setPath(path, value);
     if (path === 'wicket.how') Object.assign(ui.wicket, { kind: 'bat', fielder: '' });
   },
-  avatarOf(id) { ui.avatarFrom = ui.overlay; ui.avatarId = id; ui.overlay = 'avatar'; window.scrollTo(0, 0); },
-  avatarDone() { ui.overlay = ui.avatarFrom ?? null; },
+  avatarOf(id) { ui.avatarId = id; openOverlay('avatar'); },
   openList(key) { ui.openList = ui.openList === key ? null : key; },
   opener(id) {
     if (ui.striker === id) { ui.striker = ui.nonStriker; ui.nonStriker = null; }
@@ -170,9 +251,9 @@ const handlers = {
   rate([skill, n]) { ui.draft[skill] = ui.draft[skill] === n ? n - 1 : n; },
   ownPrice() { ui.editPrice = true; setTimeout(() => $('p-own')?.focus()); },
   autoPrice() { ui.editPrice = false; delete ui.draft.priceOverride; },
-  goThrough(fixtureId) { Object.assign(ui, { overlay: 'through', through: fixtureId }); window.scrollTo(0, 0); },
+  goThrough(fixtureId) { ui.through = fixtureId; openOverlay('through'); },
   look(step) { ui.draft.look = (ui.draft.look + step + LOOK_COUNT) % LOOK_COUNT; },
-  choosePlayers(teamId) { Object.assign(ui, { overlay: 'choose', forTeam: teamId, chosen: [] }); window.scrollTo(0, 0); },
+  choosePlayers(teamId) { Object.assign(ui, { forTeam: teamId, chosen: [] }); openOverlay('choose'); },
   tickPlayer(id) { ui.chosen = ui.chosen.includes(id) ? ui.chosen.filter((x) => x !== id) : [...ui.chosen, id]; },
   addChosen() { act([{ type: 'addToTeam', teamId: ui.forTeam, names: live.view.players.filter((p) => ui.chosen.includes(p.id)).map((p) => p.name) }]); },
   addPlayer() { resetDraft(); ui.listAt = window.scrollY; ui.editing = true; window.scrollTo(0, 0); },
@@ -184,13 +265,6 @@ const handlers = {
     ui.draft.teamId = live.view.squads?.find((t) => t.squad.some((x) => x.id === id))?.id ?? '';
     ui.editing = true;
     window.scrollTo(0, 0);
-  },
-  cancelPlayer() {
-    const { screen, players } = live.view;
-    resetDraft();
-    ui.editing = false;
-    if (ui.overlay) return backToList();
-    if (screen === 'players') act([{ type: 'go', to: players.length ? 'ready' : 'setup' }]);
   },
   savePlayer(another) {
     const { teamId, ...player } = ui.draft;
@@ -217,8 +291,10 @@ const handlers = {
   restore() {
     run(async () => {
       const next = await call('/api/restore', { text: ui.restore.text });
-      Object.assign(ui, { restore: null, overlay: null, editing: false });
+      Object.assign(ui, { restore: null, overlay: null, under: [], editing: false });
       show(next, true);
+      setLanding(true);
+      render();
       toast('The backup is open.', true);
     });
   },
@@ -312,7 +388,7 @@ document.addEventListener('submit', (e) => {
     return act(names.map((name) => ({ type: 'savePlayer', player: { name } })), () => { ui.names = ''; setTimeout(() => $('new-names')?.focus({ preventScroll: true })); });
   }
   if (form.dataset.form === 'model') return saveModel();
-  if (form.dataset.form === 'join') return run(async () => { await call('/api/join', { code: ui.code ?? '' }); ui.code = ''; ui.overlay = null; await loadMe(); toast('This phone can now control the match.', true); });
+  if (form.dataset.form === 'join') return run(async () => { await call('/api/join', { code: ui.code ?? '' }); ui.code = ''; closeOverlay(); await loadMe(); toast('This phone can now control the match.', true); });
   if (form.id === 'bar') return say();
 });
 
