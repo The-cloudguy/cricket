@@ -54,9 +54,10 @@ function save(next) {
 
 const onHomeScreen = () => window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
 let offlineReady = false;
+let newVersion = false;
 
 const answers = {
-  '/api/me': () => ({ organiser: true, phone: true, installed: onHomeScreen(), offlineReady }),
+  '/api/me': () => ({ organiser: true, phone: true, installed: onHomeScreen(), offlineReady, newVersion }),
   '/api/actions'({ rev: seen, actions }) {
     if (seen !== rev) throw fail('The match changed just now. Check the screen and try again.', { status: 409 });
     const kept = [];
@@ -120,8 +121,23 @@ export function connect({ onState, onUp }) {
     tell();
   });
   window.navigator.storage?.persist?.().catch(() => {});
-  if (!('serviceWorker' in window.navigator)) return;
-  window.navigator.serviceWorker.register('./sw.js').then(() => window.navigator.serviceWorker.ready).then(() => { offlineReady = true; onUp(); }).catch(() => {});
+  const worker = window.navigator.serviceWorker;
+  if (!worker) return;
+  // A new version shows at once if nobody has touched the page yet. Otherwise the first page offers it.
+  let touched = false;
+  for (const type of ['pointerdown', 'keydown']) window.addEventListener(type, () => { touched = true; }, { capture: true, once: true });
+  let running = !!worker.controller;
+  worker.addEventListener('controllerchange', () => {
+    if (running && !touched) return window.location.reload();
+    newVersion = running;
+    running = true;
+    onUp();
+  });
+  // An app left open on the phone looks again when somebody comes back to it.
+  window.document.addEventListener('visibilitychange', () => {
+    if (!window.document.hidden) worker.getRegistration().then((r) => r?.update()).catch(() => {});
+  });
+  worker.register('./sw.js').then(() => worker.ready).then(() => { offlineReady = true; onUp(); }).catch(() => {});
 }
 
 /** Make the file on the phone, and hand it to the phone's share screen or its downloads. */

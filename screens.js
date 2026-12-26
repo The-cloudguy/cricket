@@ -86,6 +86,7 @@ export function landing(v, ui, me) {
   return `<header class="head hero-page">${ball}<h1>Cricket</h1><p>${can || now ? 'Run the auction, score every ball, crown the champions.' : 'Waiting for the organiser to start.'}</p>
       <div class="party">${figureOf('Bowler', 'bowler', 0, '#1d4ed8', '#fff')}${figureOf('Champion', 'batter', 3, '#ffb81c', '#1a1712', { trophy: true, cls: 'lead-dancer' })}${figureOf('Keeper', 'keeper', 6, '#15803d', '#fff')}</div></header>
     <div class="body">
+    ${me.newVersion ? `<section class="now"><h2>A new version is ready</h2><p>Your players and matches stay as they are.</p><button class="btn main" ${act('reload')}>Update now</button></section>` : ''}
     ${me.phone ? phoneNote(me) : ''}
     ${now ? `<section class="now"><p>${now[0]}</p><h2>${now[1]}</h2>${now[2] ? `<p>${now[2]}</p>` : ''}<button class="btn main" ${act('enter')}>${now[3]}</button></section>` : ''}
     ${can ? `${now ? '' : '<h2>What do you want to do?</h2>'}

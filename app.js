@@ -229,6 +229,7 @@ function setPath(path, value) {
 
 const handlers = {
   back() { trail().at(-1)?.(); },
+  reload() { window.location.reload(); },
   enter() { setLanding(false); },
   open(name) {
     openOverlay(name);
