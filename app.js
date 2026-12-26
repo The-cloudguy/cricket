@@ -19,10 +19,9 @@ const newWicket = () => ({ how: '', out: '', end: '', runs: 0, kind: 'bat', fiel
 let live = null; // {rev, view} from the laptop
 let me = null; // who this is, from /api/me
 let busy = false;
-const ui = { overlay: null, under: [], landing: sessionStorage.getItem('cricket.page') !== 'in', draft: newPlayer(), said: '', card: null, confirm: null, runsAs: 'bat', join: {}, names: '', forTeam: null, chosen: [] };
+const ui = { overlay: null, under: [], landing: sessionStorage.getItem('cricket.page') !== 'in', draft: newPlayer(), said: '', card: null, confirm: null, runsAs: 'bat', join: {}, picks: {}, typing: localStorage.getItem('cricket.typing') === 'on', names: '', forTeam: null, chosen: [] };
 
 const ICONS = {
-  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
   send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
 };
 
@@ -73,17 +72,14 @@ function render() {
     el.focus({ preventScroll: true });
     if (keep.from != null) try { el.setSelectionRange(keep.from, keep.to); } catch { /* number boxes have no selection */ }
   }
-  const canType = me.organiser && !ui.overlay && !ui.confirm && !ui.card && !atLanding() && live.view.screen !== 'teams' && live.view.match?.phase !== 'done';
+  const canType = ui.typing && me.organiser && !ui.overlay && !ui.confirm && !ui.card && !atLanding() && live.view.screen !== 'teams' && live.view.match?.phase !== 'done';
   $('bar').hidden = !canType;
-  drawSend();
+  $('send').innerHTML = ICONS.send;
+  $('send').disabled = busy;
   keepHistory();
 }
-function drawSend() {
-  const typed = $('said').value.trim();
-  $('send').innerHTML = typed ? ICONS.send : ICONS.mic;
-  $('send').setAttribute('aria-label', typed ? 'Send' : 'Speak');
-  $('send').disabled = busy;
-}
+/** The box for typed commands is off until somebody wants it: every action has a button. */
+function setTyping(on) { ui.typing = on; localStorage.setItem('cricket.typing', on ? 'on' : 'off'); }
 
 // ---------------------------------------------------------------- going back
 
@@ -168,7 +164,7 @@ function moved() {
   ui.dealt = lastPlace && drawId !== ui.drawId ? drawId : null;
   lastPlace = place;
   placeAt = performance.now();
-  Object.assign(ui, { drawId, editing: false, join: {}, play: null, tab: null, newDraw: false, legs: null, playoffs: null, format: null, openList: null, pickAward: false, extra: null, wicket: null, bidFor: null, ownBid: '', bowler: null, batter: null, striker: null, nonStriker: null, tossWinner: null, tossChoice: null, runsAs: 'bat' });
+  Object.assign(ui, { drawId, editing: false, join: {}, picks: {}, play: null, tab: null, newDraw: false, legs: null, playoffs: null, format: null, openList: null, pickAward: false, extra: null, wicket: null, bidFor: null, ownBid: '', bowler: null, batter: null, striker: null, nonStriker: null, tossWinner: null, tossChoice: null, runsAs: 'bat' });
   window.scrollTo(0, 0);
 }
 
@@ -177,8 +173,8 @@ function moved() {
 async function run(work) {
   if (busy) return false;
   busy = true;
-  drawSend();
-  try { await work(); return true; } catch (err) { toast(err.message); return false; } finally { busy = false; drawSend(); keepHistory(); }
+  $('send').disabled = busy;
+  try { await work(); return true; } catch (err) { toast(err.message); return false; } finally { busy = false; $('send').disabled = busy; keepHistory(); }
 }
 
 /** Send actions. When a rule asks "are you sure?", show the question first. */
@@ -260,7 +256,17 @@ const handlers = {
   autoPrice() { ui.editPrice = false; delete ui.draft.priceOverride; },
   goThrough(fixtureId) { ui.through = fixtureId; openOverlay('through'); },
   look(step) { ui.draft.look = (ui.draft.look + step + LOOK_COUNT) % LOOK_COUNT; },
-  choosePlayers(teamId) { Object.assign(ui, { forTeam: teamId, chosen: [] }); openOverlay('choose'); },
+  typing() { setTyping(!ui.typing); closeOverlay(); toast(ui.typing ? 'The box is at the bottom of the auction, teams and scoring pages.' : 'The box is hidden.', true); },
+  /** Ticks or unticks a name under a team's add box. What was typed to find it is done with. */
+  tickName([teamId, who]) {
+    toast('');
+    const same = (x) => (who.id ? x.id === who.id : !x.id && x.name === who.name);
+    const now = ui.picks[teamId] ?? [];
+    const { typed, names } = screens.offer(live.view, ui, teamId);
+    ui.picks[teamId] = now.some(same) ? now.filter((x) => !same(x)) : [...now, who];
+    if (typed && !now.some(same)) ui.join[teamId] = names.slice(0, -1).map((n) => `${n}, `).join('');
+  },
+  choosePlayers(teamId) { Object.assign(ui, { forTeam: teamId, chosen: (ui.picks[teamId] ?? []).flatMap((x) => x.id ?? []) }); openOverlay('choose'); },
   tickPlayer(id) { ui.chosen = ui.chosen.includes(id) ? ui.chosen.filter((x) => x !== id) : [...ui.chosen, id]; },
   addChosen() { act([{ type: 'addToTeam', teamId: ui.forTeam, names: live.view.players.filter((p) => ui.chosen.includes(p.id)).map((p) => p.name) }]); },
   addPlayer() { resetDraft(); ui.listAt = window.scrollY; ui.editing = true; window.scrollTo(0, 0); },
@@ -336,7 +342,6 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('input', (e) => {
   const d = e.target.dataset;
-  if (e.target.id === 'said') return drawSend();
   if (d.draft === 'name') {
     const letter = (x) => x.trim()[0]?.toUpperCase();
     const changed = letter(ui.draft.name) !== letter(e.target.value);
@@ -349,7 +354,11 @@ document.addEventListener('input', (e) => {
     $('p-price').textContent = screens.money(ui.draft.priceOverride ?? skillPrice(ui.draft));
   }
   if (d.ui && e.target.type !== 'checkbox' && e.target.tagName !== 'SELECT') setPath(d.ui, e.target.value);
+  const team = d.ui?.startsWith('join.') && d.ui.slice(5);
+  if (team) { const { html, button } = screens.nameChips(live.view, ui, team); $(`names-${team}`).innerHTML = html; $(`add-${team}`).textContent = button; }
 });
+// Tapping a name keeps the phone's keyboard open for the next one.
+document.addEventListener('mousedown', (e) => { if (e.target.closest('.names button')) e.preventDefault(); });
 
 document.addEventListener('change', (e) => {
   const el = e.target;
@@ -373,10 +382,9 @@ const saveModel = () => run(async () => {
   me.model = r.model;
   ui.model = { ...structuredClone(r.model), key: '' };
   ui.modelCheck = r.check;
+  if (r.check?.ok) setTyping(true);
   render();
 });
-
-const splitNames = (text) => (text ?? '').split(/[,\n;]+/).map((x) => x.trim()).filter(Boolean);
 
 document.addEventListener('submit', (e) => {
   e.preventDefault();
@@ -384,13 +392,17 @@ document.addEventListener('submit', (e) => {
   if (form.dataset.bid) return act([{ type: 'bid', teamId: form.dataset.bid, amount: ui.ownBid === '' ? NaN : Number(ui.ownBid) }]);
   if (form.dataset.join) {
     const id = form.dataset.join;
-    const names = splitNames(ui.join[id]);
+    const o = screens.offer(live.view, ui, id);
+    // "Bh" is most likely the start of a name in the list, so nobody called "Bh" is made by accident.
+    if (o.unsure && o.hits.length === 1) { handlers.tickName([id, { id: o.hits[0].id, name: o.hits[0].name }]); return render(); }
+    if (o.unsure) return toast(`Tap the player you mean, or New player "${o.typed}".`);
+    const names = [...o.picks.map((p) => p.name), ...o.names].filter((n, i, all) => all.findIndex((x) => x.toLowerCase() === n.toLowerCase()) === i);
     if (!names.length) return $(`join-${id}`).focus();
     // The box stays selected, so the next name can be typed straight away.
-    return act([{ type: 'addToTeam', teamId: id, names }], () => { ui.join[id] = ''; setTimeout(() => $(`join-${id}`)?.focus({ preventScroll: true })); });
+    return act([{ type: 'addToTeam', teamId: id, names }], () => { ui.join[id] = ''; ui.picks[id] = []; setTimeout(() => $(`join-${id}`)?.focus({ preventScroll: true })); });
   }
   if (form.dataset.form === 'names') {
-    const names = splitNames(ui.names);
+    const names = screens.splitNames(ui.names);
     if (!names.length) return $('new-names').focus();
     return act(names.map((name) => ({ type: 'savePlayer', player: { name } })), () => { ui.names = ''; setTimeout(() => $('new-names')?.focus({ preventScroll: true })); });
   }
@@ -403,7 +415,7 @@ $('toast').addEventListener('click', () => toast(''));
 
 async function say() {
   const text = $('said').value.trim();
-  if (!text) { $('said').focus(); return toast('Voice is not set up yet. Type here instead.'); }
+  if (!text) return $('said').focus();
   await run(async () => {
     $('said').blur();
     $('said').disabled = true;

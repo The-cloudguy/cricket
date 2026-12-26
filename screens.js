@@ -105,18 +105,56 @@ const freePlayers = (v) => {
   return v.players.filter((p) => !placed.has(p.id)).sort((a, b) => a.name.localeCompare(b.name));
 };
 
+const SHOWN = 8; // names offered at once; typing narrows them down
+export const splitNames = (text) => (text ?? '').split(/[,\n;]+/).map((x) => x.trim()).filter(Boolean);
+const alike = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+/** Who is ticked for a team but not added yet: players from the list, and new names. */
+function ticked(v, ui, teamId) {
+  const free = freePlayers(v);
+  return (ui.picks[teamId] ?? []).map((x) => (x.id ? free.find((p) => p.id === x.id) : v.players.some((p) => alike(p.name, x.name)) ? null : x)).filter(Boolean);
+}
+
+/** What the add box of one team offers for the text in it. The last name is the one being typed. */
+export function offer(v, ui, teamId) {
+  const names = splitNames(ui.join[teamId]);
+  const typed = /[,\n;]\s*$/.test(ui.join[teamId] ?? '') ? '' : names.at(-1) ?? '';
+  const q = typed.toLowerCase();
+  const picks = ticked(v, ui, teamId);
+  const taken = new Set(v.squads.flatMap((t) => (t.id === teamId ? [] : ticked(v, ui, t.id).map((p) => p.id))));
+  const pool = freePlayers(v).filter((p) => !taken.has(p.id));
+  const fits = (p) => ` ${p.name.toLowerCase()}`.includes(` ${q}`); // the start of any word in the name
+  const hits = pool.filter((p) => !picks.includes(p) && fits(p));
+  const known = !q || v.players.some((p) => alike(p.name, typed)) || picks.some((p) => alike(p.name, typed));
+  return { names, typed, picks, pool, hits, known, unsure: !known && hits.length > 0 };
+}
+
+/** The names to tap under the add box, and the words on its button. */
+export function nameChips(v, ui, teamId) {
+  const { names, typed, picks, pool, hits, known } = offer(v, ui, teamId);
+  const chip = (p, on, label = esc(p.name)) => `<button type="button" aria-pressed="${on}" ${act('tickName', [teamId, p.id ? { id: p.id, name: p.name } : { name: p.name }])}>${label}</button>`;
+  const shown = new Set([...picks, ...hits.slice(0, SHOWN)]);
+  const chips = [...pool.filter((p) => shown.has(p)).map((p) => chip(p, picks.includes(p))), ...picks.filter((p) => !p.id).map((p) => chip(p, true))];
+  if (!known && hits.length) chips.push(chip({ name: typed }, false, `+ New player "${esc(typed)}"`));
+  const placed = typed ? v.squads.flatMap((t) => t.squad.filter((p) => ` ${p.name.toLowerCase()}`.includes(` ${typed.toLowerCase()}`)).map((p) => `${esc(p.name)} is in ${esc(t.name)}.`)).slice(0, 2) : [];
+  const note = typed ? [...placed, !known && !hits.length ? `"${esc(typed)}" is new. Add puts the player in this team and in your list.` : ''].filter(Boolean).join(' ') : hits.length ? 'Tap players from your list, or type a name.' : '';
+  const n = picks.length + names.length;
+  return { html: `${note ? `<p class="quiet small">${note}</p>` : ''}${chips.join('')}`, button: n > 1 || picks.length ? `Add ${n}` : 'Add' };
+}
+
 export function squadEditor(v, ui, me) {
   if (!me.organiser) return head('Making the teams', 'The match has not started yet.', { links: mainLinks(me) }) + `<div class="body">${squads(v)}</div>`;
   const small = v.squads.filter((t) => t.squad.length < 2);
   const free = freePlayers(v).length;
   const sizes = v.squads.map((t) => t.squad.length);
   const uneven = !small.length && Math.min(...sizes) !== Math.max(...sizes);
-  return head('Your teams', v.players.length ? 'Choose from your players, or type new names.' : 'Type the names. Skills are not needed.', { links: link('More', act('open', 'more')) }) + `<div class="body">
+  return head('Your teams', v.players.length ? 'Tap players from your list, or type new names.' : 'Type the names. Skills are not needed.', { links: link('More', act('open', 'more')) }) + `<div class="body">
     ${v.tournament ? '<p class="note">Changes count from the next match. Finished matches keep the players they had.</p>' : `<div>${stepper('Teams', 'teams', v.settings.teams, v.limits.teams, true)}</div>`}
-    ${v.squads.map((t) => `<section class="squad edit" style="${color(v, t.id)}"><div class="top"><label class="sr" for="team-${t.id}">Team name</label><input class="teamname" id="team-${t.id}" maxlength="24" value="${esc(t.name)}" data-team-name="${t.id}"><span>${count(t.squad.length, 'player')}</span></div>
+    ${v.squads.map((t) => [t, nameChips(v, ui, t.id)]).map(([t, chips]) => `<section class="squad edit" style="${color(v, t.id)}"><div class="top"><label class="sr" for="team-${t.id}">Team name</label><input class="teamname" id="team-${t.id}" maxlength="24" value="${esc(t.name)}" data-team-name="${t.id}"><span>${count(t.squad.length, 'player')}</span></div>
       ${t.squad.map((p) => `<button type="button" class="row" ${act('editPlayer', p.id)}><b>${esc(p.name)}</b><span class="quiet small">${[p.captain ? 'Captain' : '', p.rated ? ROLE_NAMES[p.role].short : ''].filter(Boolean).join(', ') || 'Change'}</span></button>`).join('')}
-      <form class="adder" data-join="${t.id}"><label class="sr" for="join-${t.id}">Add players to ${esc(t.name)}</label><input class="field" id="join-${t.id}" autocomplete="off" enterkeyhint="done" maxlength="800" placeholder="Amit, Priya, Dev" data-ui="join.${t.id}" value="${esc(ui.join[t.id])}"><button class="btn">Add</button></form>
-      ${free ? `<button type="button" class="btn from" ${act('choosePlayers', t.id)}>Choose from your players (${free})</button>` : ''}
+      <form class="adder" data-join="${t.id}"><label class="sr" for="join-${t.id}">Add players to ${esc(t.name)}</label><input class="field" id="join-${t.id}" autocomplete="off" enterkeyhint="done" maxlength="800" placeholder="${free ? 'Type a name' : 'Amit, Priya, Dev'}" data-ui="join.${t.id}" value="${esc(ui.join[t.id])}"><button class="btn" id="add-${t.id}">${chips.button}</button></form>
+      <div class="names" id="names-${t.id}">${chips.html}</div>
+      ${free ? `<button type="button" class="link from" ${act('choosePlayers', t.id)}>See all ${free} with avatars</button>` : ''}
       ${t.squad.length ? `<label class="capt"><span>Captain</span><select class="chip" id="cap-${t.id}" data-captain="${t.id}"><option value="">Not chosen</option>${t.squad.map((p) => `<option value="${p.id}" ${p.captain ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>` : ''}</section>`).join('')}
     ${free ? `<p class="quiet small">${count(free, 'player')} in your list ${free === 1 ? 'is' : 'are'} not in a team.</p>` : ''}
     ${uneven ? `<p class="quiet small">The teams are not the same size (${sizes.join(', ')}). You can still play.</p>` : ''}
@@ -718,7 +756,7 @@ export function overlay(v, ui, me) {
     case 'phones': return me.organiser ? head('Phones', 'Use the same Wi-Fi as the laptop') + `<div class="body"><p>Open this address in the phone's browser:</p>${(me.addresses ?? []).map((a) => `<p class="note strong" style="overflow-wrap:anywhere">${esc(a)}</p>`).join('') || '<p class="warn">The laptop is not on Wi-Fi.</p>'}
       <p>Anyone who opens it can watch live. To control the match from a phone, tap "Control the match" and type this code:</p><p class="note num" style="font-size:34px;letter-spacing:.12em">${esc(me.code)}</p>
       ${me.laptop ? link('Make a new code, and sign out other phones', act('newCode')) : ''}<p class="quiet small">If the page does not open, allow Node.js on private networks in Windows Firewall.</p></div>` : null;
-    case 'more': return me.organiser ? head('More', '') + `<div class="body stack" style="align-content:start">${me.phone ? '' : `<button class="btn" ${act('open', 'model')}>Language model</button><button class="btn" ${act('open', 'phones')}>Phones</button>`}<button class="btn" ${act('open', 'backup')}>Backup</button><button class="btn" ${act('open', 'players')}>Players</button><button class="btn" ${act('openHistory')}>Past tournaments</button>
+    case 'more': return me.organiser ? head('More', '') + `<div class="body stack" style="align-content:start">${me.phone ? '' : `<button class="btn" ${act('open', 'model')}>Language model</button><button class="btn" ${act('open', 'phones')}>Phones</button>`}<button class="btn" ${act('open', 'backup')}>Backup</button><button class="btn" ${act('open', 'players')}>Players</button><button class="btn" ${act('openHistory')}>Past tournaments</button><button class="btn" ${act('typing')}>${ui.typing ? 'Hide' : 'Show'} the box for typed commands</button>
       ${v.match?.fixtureId && !v.match.final && !v.match.isSuper ? `<button class="btn" ${noResult(v, v.match.fixtureId)}>End this match with no result</button>` : ''}
       ${v.match ? `<button class="btn" ${send({ type: 'showTeams' })}>Teams and other matches</button><button class="btn" ${send({ type: 'removeMatch', matchId: v.match.id })}>${v.match.isSuper ? 'Delete this Super Over' : 'Delete this match'}</button>` : ''}
       ${v.auction ? `<button class="btn" ${send({ type: 'restartAuction' })}>Start the auction again</button>` : ''}

@@ -1,7 +1,7 @@
 // Keeps a copy of the app on the phone, so it opens with no internet and no Wi-Fi.
 // The build fills in the version and the files. A new version takes over as soon as all its files are
 // here; until then, or without internet, the old one keeps working. phone/link.js shows it.
-const VERSION = '50f3556bc903';
+const VERSION = '79405ae59b52';
 const NAME = `cricket-${VERSION}`;
 const FILES = ["./","./app.js","./screens.js","./avatar.js","./style.css","./archivo.woff2","./icon.svg","./rules.js","./auction.js","./scoring.js","./tournament.js","./stats.js","./state.js","./understand.js","./backup.js","./past.js","./scorecard.js","./link.js","./zlib.js","./manifest.webmanifest","./icon-192.png","./icon-512.png","./icon-full.png","./icon-180.png","./xlsx.js"];
 
